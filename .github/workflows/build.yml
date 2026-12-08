@@ -1,0 +1,36 @@
+name: Build ProxyMenu
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ master ]
+
+jobs:
+  build:
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build with Xcode
+        run: |
+          xcodebuild -project ProxyMenu.xcodeproj \
+            -scheme ProxyMenu \
+            -configuration Release \
+            -derivedDataPath build \
+            MACOSX_DEPLOYMENT_TARGET=11.0 \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Package App
+        run: |
+          cd build/Build/Products/Release
+          zip -r ProxyMenu.zip ProxyMenu.app
+
+      - name: Upload Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ProxyMenu-macOS
+          path: build/Build/Products/Release/ProxyMenu.zip
