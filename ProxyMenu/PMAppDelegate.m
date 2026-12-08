@@ -42,6 +42,7 @@ static AuthorizationFlags authFlags;
     NSImage *icon = [NSImage imageNamed:@"status_item_icon"];
     [icon setTemplate:YES];
     statusItem.image = icon;
+	statusItem.button.alphaValue = 0.45; // Тусклая иконка при запуске (прокси выкл)
     statusItem.menu = statusItemMenu;
     [statusItem setHighlightMode:YES];
     
@@ -176,8 +177,11 @@ static AuthorizationFlags authFlags;
     NSMutableArray<NSString *> *services = [NSMutableArray array];
     for (NSString *line in [output componentsSeparatedByString:@"\n"]) {
         NSString *trimmed = [line stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-        // Пропускаем первую строку-заголовок и отключенные интерфейсы (начинаются со звездочки)
-        if (trimmed.length > 0 && ![trimmed hasPrefix:@"An asterisk"] && ![trimmed hasPrefix:@"*"]) {
+        if (trimmed.length > 0 &&
+            ![trimmed hasPrefix:@"An asterisk"] &&
+            ![trimmed hasPrefix:@"*"] &&
+            ![trimmed containsString:@"Bluetooth"] &&
+            ![trimmed containsString:@"Thunderbolt"]) {
             [services addObject:trimmed];
         }
     }
@@ -185,38 +189,38 @@ static AuthorizationFlags authFlags;
 }
 
 - (void)toggleSystemProxy:(BOOL)useProxy {
-    NSArray<NSString *> *services = [self activeNetworkServices];
-    
-    for (NSString *service in services) {
-        // Сначала отключаем все виды прокси для текущего интерфейса, чтобы не было конфликтов
-        [self runNetworkSetupWithArgs:@[@"-setwebproxystate", service, @"off"]];
-        [self runNetworkSetupWithArgs:@[@"-setsecurewebproxystate", service, @"off"]];
-        [self runNetworkSetupWithArgs:@[@"-setsocksfirewallproxystate", service, @"off"]];
-        [self runNetworkSetupWithArgs:@[@"-setautoproxystate", service, @"off"]];
+    // 1. Мгновенно обновляем яркость иконки в интерфейсе (без задержек)
+    BOOL isActive = (useProxy && self.selectedProxy != nil);
+    statusItem.button.alphaValue = isActive ? 1.0 : 0.45;
+
+    // 2. Копируем параметры прокси перед отправкой в фоновый поток
+    NSString *proxyPort = isActive ? [NSString stringWithFormat:@"%d", [self.selectedProxy.port intValue]] : nil;
+    NSString *proxyAddress = isActive ? [self.selectedProxy.address copy] : nil;
+    NSString *proxyType = isActive ? [self.selectedProxy.type copy] : nil;
+
+    // 3. Применяем настройки сети в фоне, чтобы интерфейс не зависал
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        NSArray<NSString *> *services = [self activeNetworkServices];
         
-        if (useProxy && self.selectedProxy != nil) {
-            NSString *proxyPort = [NSString stringWithFormat:@"%d", [self.selectedProxy.port intValue]];
-            NSString *proxyAddress = self.selectedProxy.address;
-            NSString *proxyType = self.selectedProxy.type;
+        for (NSString *service in services) {
+            [self runNetworkSetupWithArgs:@[@"-setwebproxystate", service, @"off"]];
+            [self runNetworkSetupWithArgs:@[@"-setsecurewebproxystate", service, @"off"]];
+            [self runNetworkSetupWithArgs:@[@"-setsocksfirewallproxystate", service, @"off"]];
+            [self runNetworkSetupWithArgs:@[@"-setautoproxystate", service, @"off"]];
             
-            if (proxyType == nil || [proxyType isEqualToString:kProxyPAC]) {
-                [self runNetworkSetupWithArgs:@[@"-setautoproxyurl", service, proxyAddress]];
-            } else if ([proxyType isEqualToString:kProxyHTTP]) {
-                [self runNetworkSetupWithArgs:@[@"-setwebproxy", service, proxyAddress, proxyPort]];
-                [self runNetworkSetupWithArgs:@[@"-setsecurewebproxy", service, proxyAddress, proxyPort]];
-            } else if ([proxyType isEqualToString:kProxySOCKS]) {
-                [self runNetworkSetupWithArgs:@[@"-setsocksfirewallproxy", service, proxyAddress, proxyPort]];
+            if (isActive && proxyAddress.length > 0) {
+                if (proxyType == nil || [proxyType isEqualToString:kProxyPAC]) {
+                    [self runNetworkSetupWithArgs:@[@"-setautoproxyurl", service, proxyAddress]];
+                } else if ([proxyType isEqualToString:kProxyHTTP]) {
+                    [self runNetworkSetupWithArgs:@[@"-setwebproxy", service, proxyAddress, proxyPort]];
+                    [self runNetworkSetupWithArgs:@[@"-setsecurewebproxy", service, proxyAddress, proxyPort]];
+                } else if ([proxyType isEqualToString:kProxySOCKS]) {
+                    [self runNetworkSetupWithArgs:@[@"-setsocksfirewallproxy", service, proxyAddress, proxyPort]];
+                }
             }
         }
-    }
-
-    // Меняем иконку после цикла, чтобы она обновлялась и при включении, и при выключении
-    NSString *iconName = useProxy ? @"status_item_icon_alt" : @"status_item_icon";
-    NSImage *icon = [NSImage imageNamed:iconName];
-    [icon setTemplate:YES];
-    statusItem.image = icon;
+    });
 }
-
 
 #pragma mark - Core Data
 
