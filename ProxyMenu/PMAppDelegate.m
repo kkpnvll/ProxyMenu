@@ -151,109 +151,66 @@ static AuthorizationFlags authFlags;
     }
 }
 
+#pragma mark - Modify System Proxy  !!! Modifiet this Block - kkpnvll !!!  
 
-#pragma mark - Modify System Proxy
-
-- (NSString *)proxiesPathOfDevice:(NSString *)devId {
-    NSString *path = [NSString stringWithFormat:@"/%@/%@/%@", kSCPrefNetworkServices, devId, kSCEntNetProxies];
-    return path;
+- (void)runNetworkSetupWithArgs:(NSArray<NSString *> *)args {
+    NSTask *task = [[NSTask alloc] init];
+    task.launchPath = @"/usr/sbin/networksetup";
+    task.arguments = args;
+    [task launch];
+    [task waitUntilExit];
 }
 
-
-//! 修改代理设置的字典
-- (void)modifyPrefProxiesDictionary:(NSMutableDictionary *)proxies withProxyEnabled:(BOOL)enabled {
-    // 先禁用所有代理，防止之前已经设置过一些会导致冲突
-    [proxies setObject:[NSNumber numberWithInt:0] forKey:(NSString *)kCFNetworkProxiesHTTPEnable];
-    [proxies setObject:[NSNumber numberWithInt:0] forKey:(NSString *)kCFNetworkProxiesHTTPSEnable];
-    [proxies setObject:[NSNumber numberWithInt:0] forKey:(NSString *)kCFNetworkProxiesProxyAutoConfigEnable];
-    [proxies setObject:[NSNumber numberWithInt:0] forKey:(NSString *)kCFNetworkProxiesSOCKSEnable];
+- (NSArray<NSString *> *)activeNetworkServices {
+    NSTask *task = [[NSTask alloc] init];
+    task.launchPath = @"/usr/sbin/networksetup";
+    task.arguments = @[@"-listallnetworkservices"];
     
-    if (enabled) {
-        NSInteger proxyPort = [self.selectedProxy.port intValue];
-        NSString *proxyAddress = self.selectedProxy.address;
-        NSString *proxyType = self.selectedProxy.type;
-        
-        if (proxyType == nil || [proxyType isEqualToString:kProxyPAC]) {
-            // 使用 PAC
-            [proxies setObject:proxyAddress forKey:(NSString *)kCFNetworkProxiesProxyAutoConfigURLString];
-            [proxies setObject:[NSNumber numberWithInt:1] forKey:(NSString *)kCFNetworkProxiesProxyAutoConfigEnable];
-            
-        } else if ([proxyType isEqualToString:kProxyHTTP]) {
-            // 使用 HTTP 代理
-            [proxies setObject:[NSNumber numberWithInteger:proxyPort] forKey:(NSString *)kCFNetworkProxiesHTTPPort];
-            [proxies setObject:proxyAddress forKey:(NSString *)kCFNetworkProxiesHTTPProxy];
-            [proxies setObject:[NSNumber numberWithInt:1] forKey:(NSString *)kCFNetworkProxiesHTTPEnable];
-            [proxies setObject:[NSNumber numberWithInteger:proxyPort] forKey:(NSString *)kCFNetworkProxiesHTTPSPort];
-            [proxies setObject:proxyAddress forKey:(NSString *)kCFNetworkProxiesHTTPSProxy];
-            [proxies setObject:[NSNumber numberWithInt:1] forKey:(NSString *)kCFNetworkProxiesHTTPSEnable];
-            
-        } else if ([proxyType isEqualToString:kProxySOCKS]) {
-            // 使用 SOCKS 代理
-            [proxies setObject:[NSNumber numberWithInteger:proxyPort] forKey:(NSString *)kCFNetworkProxiesSOCKSPort];
-            [proxies setObject:proxyAddress forKey:(NSString *)kCFNetworkProxiesSOCKSProxy];
-            [proxies setObject:[NSNumber numberWithInt:1] forKey:(NSString *)kCFNetworkProxiesSOCKSEnable];
+    NSPipe *pipe = [NSPipe pipe];
+    task.standardOutput = pipe;
+    [task launch];
+    [task waitUntilExit];
+    
+    NSData *data = [[pipe fileHandleForReading] readDataToEndOfFile];
+    NSString *output = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+    
+    NSMutableArray<NSString *> *services = [NSMutableArray array];
+    for (NSString *line in [output componentsSeparatedByString:@"\n"]) {
+        NSString *trimmed = [line stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        // Пропускаем первую строку-заголовок и отключенные интерфейсы (начинаются со звездочки)
+        if (trimmed.length > 0 && ![trimmed hasPrefix:@"An asterisk"] && ![trimmed hasPrefix:@"*"]) {
+            [services addObject:trimmed];
         }
     }
+    return services;
 }
-
 
 - (void)toggleSystemProxy:(BOOL)useProxy {
-    if (authRef == NULL) {
+    NSArray<NSString *> *services = [self activeNetworkServices];
+    
+    for (NSString *service in services) {
+        // Сначала отключаем все виды прокси для текущего интерфейса, чтобы не было конфликтов
+        [self runNetworkSetupWithArgs:@[@"-setwebproxystate", service, @"off"]];
+        [self runNetworkSetupWithArgs:@[@"-setsecurewebproxystate", service, @"off"]];
+        [self runNetworkSetupWithArgs:@[@"-setsocksfirewallproxystate", service, @"off"]];
+        [self runNetworkSetupWithArgs:@[@"-setautoproxystate", service, @"off"]];
         
-        authFlags = kAuthorizationFlagDefaults
-                        | kAuthorizationFlagExtendRights
-                        | kAuthorizationFlagInteractionAllowed
-                        | kAuthorizationFlagPreAuthorize;
-        OSStatus authErr = AuthorizationCreate(nil, kAuthorizationEmptyEnvironment, authFlags, &authRef);
-        if (authErr != noErr) {
-            authRef = nil;
-            NSLog(@"No authorization has been granted to modify network configuration");
-            return;
-        }
-    }
-    
-    SCPreferencesRef prefRef = SCPreferencesCreateWithAuthorization(nil, CFSTR("GoAgentX"), nil, authRef);
-    
-    NSDictionary *sets = (__bridge NSDictionary *)SCPreferencesGetValue(prefRef, kSCPrefNetworkServices);
-    
-    // 遍历系统中的网络设备列表，设置 AirPort 和 Ethernet 的代理
-    if (previousDeviceProxies.count == 0) {
-        for (NSString *key in [sets allKeys]) {
-            NSMutableDictionary *dict = [sets objectForKey:key];
-            NSString *hardware = [dict valueForKeyPath:@"Interface.Hardware"];
-            if ([hardware isEqualToString:@"AirPort"] || [hardware isEqualToString:@"Ethernet"]) {
-                NSDictionary *proxies = [dict objectForKey:(NSString *)kSCEntNetProxies];
-                if (proxies != nil) {
-                    [previousDeviceProxies setObject:[proxies mutableCopy] forKey:key];
-                }
+        if (useProxy && self.selectedProxy != nil) {
+            NSString *proxyPort = [NSString stringWithFormat:@"%d", [self.selectedProxy.port intValue]];
+            NSString *proxyAddress = self.selectedProxy.address;
+            NSString *proxyType = self.selectedProxy.type;
+            
+            if (proxyType == nil || [proxyType isEqualToString:kProxyPAC]) {
+                [self runNetworkSetupWithArgs:@[@"-setautoproxyurl", service, proxyAddress]];
+            } else if ([proxyType isEqualToString:kProxyHTTP]) {
+                [self runNetworkSetupWithArgs:@[@"-setwebproxy", service, proxyAddress, proxyPort]];
+                [self runNetworkSetupWithArgs:@[@"-setsecurewebproxy", service, proxyAddress, proxyPort]];
+            } else if ([proxyType isEqualToString:kProxySOCKS]) {
+                [self runNetworkSetupWithArgs:@[@"-setsocksfirewallproxy", service, proxyAddress, proxyPort]];
             }
         }
     }
-    
-    if (useProxy) {
-        // 如果已经获取了旧的代理设置就直接用之前获取的，防止第二次获取到设置过的代理
-        for (NSString *deviceId in previousDeviceProxies) {
-            CFDictionaryRef proxies = SCPreferencesPathGetValue(prefRef, (__bridge CFStringRef)[self proxiesPathOfDevice:deviceId]);
-            [self modifyPrefProxiesDictionary:(__bridge NSMutableDictionary *)proxies withProxyEnabled:YES];
-            SCPreferencesPathSetValue(prefRef, (__bridge CFStringRef)[self proxiesPathOfDevice:deviceId], proxies);
-        }
-        
-    } else {
-        for (NSString *deviceId in previousDeviceProxies) {
-            // 防止之前获取的代理配置还是启用了 SOCKS 代理或者 PAC 的，直接将两种代理方式禁用
-            NSMutableDictionary *dict = [previousDeviceProxies objectForKey:deviceId];
-            [self modifyPrefProxiesDictionary:dict withProxyEnabled:NO];
-            SCPreferencesPathSetValue(prefRef, (__bridge CFStringRef)[self proxiesPathOfDevice:deviceId], (__bridge CFDictionaryRef)dict);
-        }
-        
-        [previousDeviceProxies removeAllObjects];
-    }
-    
-    SCPreferencesCommitChanges(prefRef);
-    SCPreferencesApplyChanges(prefRef);
-    SCPreferencesSynchronize(prefRef);
 }
-
 
 #pragma mark - Core Data
 
