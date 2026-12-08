@@ -54,14 +54,6 @@ static AuthorizationFlags authFlags;
     }
 }
 
-
-- (void)applicationDidBecomeActive:(NSNotification *)notification {
-    if ([proxiesArrayController.content count] == 0) {
-        [self showMainWindow:nil];
-    }
-}
-
-
 #pragma mark - Menu delegate
 
 - (void)menuNeedsUpdate:(NSMenu *)menu {
