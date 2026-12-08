@@ -39,12 +39,19 @@ static AuthorizationFlags authFlags;
 - (void)applicationDidFinishLaunching:(NSNotification *)aNotification
 {
     statusItem = [[NSStatusBar systemStatusBar] statusItemWithLength:28.0];
-    statusItem.image = [NSImage imageNamed:@"status_item_icon"];
-    statusItem.alternateImage = [NSImage imageNamed:@"status_item_icon_alt"];
+    NSImage *icon = [NSImage imageNamed:@"status_item_icon"];
+    [icon setTemplate:YES];
+    statusItem.image = icon;
     statusItem.menu = statusItemMenu;
     [statusItem setHighlightMode:YES];
     
     previousDeviceProxies = [NSMutableDictionary new];
+}
+
+- (void)applicationDidBecomeActive:(NSNotification *)notification {
+    if ([proxiesArrayController.content count] == 0) {
+        [self showMainWindow:nil];
+    }
 }
 
 
@@ -210,7 +217,14 @@ static AuthorizationFlags authFlags;
             }
         }
     }
+
+    // Меняем иконку после цикла, чтобы она обновлялась и при включении, и при выключении
+    NSString *iconName = useProxy ? @"status_item_icon_alt" : @"status_item_icon";
+    NSImage *icon = [NSImage imageNamed:iconName];
+    [icon setTemplate:YES];
+    statusItem.image = icon;
 }
+
 
 #pragma mark - Core Data
 
